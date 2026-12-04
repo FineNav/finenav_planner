@@ -12,8 +12,10 @@
 #include <unordered_set>
 #include <limits>
 #include <cmath>
+#include <utility>
 
 #include "finenav_route_planner/common/grid_search_utils.hpp"
+#include "finenav_route_planner/common/graph_edge.hpp"
 #include "finenav_route_planner/common/heuristic.hpp"
 
 namespace astar {
@@ -45,11 +47,17 @@ public:
     using IsWalkableFn = std::function<bool(const Vec3&)>;
     using GetCostFn    = std::function<double(const Vec3&)>;
     using IsGoalFn     = std::function<bool(const Vec3&)>;
+    using EdgeCostFn   = std::function<std::optional<double>(const Vec3&, const Vec3&, double)>;
+    using ExtraEdgesFn = std::function<void(const Vec3&, double, std::vector<GraphEdge>&)>;
+    using GoalCheckerFn = std::function<bool(const Vec3&, const Vec3&)>;
+    using CellDistanceFn = std::function<double(const Vec3&, const Vec3&)>;
+    using CustomHeuristicFn = std::function<double(const Vec3&, const Vec3&, double)>;
 
     /// Accepts a goal or keeps searching; an empty filter accepts every goal.
     using GoalFilterFn = std::function<bool(const Vec3&)>;
 
     AStarAlgorithm(IsWalkableFn is_walkable, GetCostFn get_cost);
+    ~AStarAlgorithm();
 
     // setters
     void setConnectivity(Connectivity c)  { connectivity_      = c; }
@@ -59,6 +67,11 @@ public:
     void setMaxPlanningTime(double t)     { max_planning_time_ = t; }
     void setMovementWeight(double w)      { movement_weight_   = w; }
     void setGreedyWeight(double w)        { greedy_weight_     = w; }
+    void setEdgeCost(EdgeCostFn fn) { edge_cost_fn_ = std::move(fn); }
+    void setExtraEdges(ExtraEdgesFn fn) { extra_edges_fn_ = std::move(fn); }
+    void setGoalChecker(GoalCheckerFn fn) { goal_checker_ = std::move(fn); }
+    void setCellDistance(CellDistanceFn fn) { cell_distance_fn_ = std::move(fn); }
+    void setCustomHeuristic(CustomHeuristicFn fn) { custom_heur_fn_ = std::move(fn); }
 
     // main searches
     /// Standard A* to a fixed goal cell.
@@ -73,10 +86,18 @@ public:
 
 private:
     std::vector<Vec3> reconstructPath(const Vec3& goal) const;
+    void relaxEdge(const AstarNode& current, const Vec3& target,
+                   bool precomputed_cost, double supplied_cost, const Vec3* goal);
+    double heuristicValue(const Vec3& from, const Vec3& goal) const;
 
     // injected queries
     IsWalkableFn is_walkable_;
     GetCostFn    get_cost_;
+    EdgeCostFn edge_cost_fn_;
+    ExtraEdgesFn extra_edges_fn_;
+    GoalCheckerFn goal_checker_;
+    CellDistanceFn cell_distance_fn_;
+    CustomHeuristicFn custom_heur_fn_;
 
     // parameters
     Connectivity connectivity_      = Connectivity::N8;
@@ -91,6 +112,7 @@ private:
     std::priority_queue<AstarNode, std::vector<AstarNode>, AstarNodeCompare> open_set_;
     std::unordered_set<Vec3, Vec3Hash>            visited_;
     std::unordered_map<Vec3, AstarNode, Vec3Hash> came_from_;
+    std::vector<GraphEdge> extra_edges_buf_;
 };
 
 } // namespace astar

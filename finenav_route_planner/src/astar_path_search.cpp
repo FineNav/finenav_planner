@@ -4,10 +4,15 @@
 
 #include "finenav_route_planner/astar_path_search.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
+#include <numeric>
 #include <geometry_msgs/msg/pose.hpp>
 
 #include "finenav_core/algo_register_macros.hpp"
+#include "finenav_visualizer/color.hpp"
+#include "finenav_visualizer/marker_viz.hpp"
 
 using finenav::common::Position3D;
 using finenav::common::Region3D;
@@ -33,6 +38,62 @@ void AstarPathSearch::configure(const ConfigType& params)
     max_planning_time_ = params.max_planning_time;
     movement_weight_   = params.movement_weight;
     greedy_weight_     = params.greedy_weight;
+    viz_enabled_      = params.viz_enabled;
+    viz_topic_        = params.viz_topic;
+    viz_z_offset_     = params.viz_z_offset;
+}
+
+void AstarPathSearch::setVisualizer(const finenav::viz::FineNavVisualizer& visualizer)
+{
+    visualizer_ = visualizer;
+    have_visualizer_ = true;
+}
+
+bool AstarPathSearch::visualizationEnabled() const
+{
+    return have_visualizer_ && viz_enabled_ && !viz_topic_.empty();
+}
+
+void AstarPathSearch::visualizePath(const OutputTrajectoryT<AstarPathSearch>& path)
+{
+    if (!visualizationEnabled() || path.poses.empty()) return;
+
+    const viz::Color low{0.0f, 0.95f, 1.0f};
+    const viz::Color high{0.15f, 0.40f, 1.0f};
+    std::vector<Eigen::Vector3d> points;
+    points.reserve(path.poses.size());
+    double z_min = path.poses.front().position.z;
+    double z_max = z_min;
+    for (const auto& pose : path.poses) {
+        const auto& p = pose.position;
+        z_min = std::min(z_min, p.z);
+        z_max = std::max(z_max, p.z);
+        points.emplace_back(p.x, p.y, p.z + viz_z_offset_);
+    }
+
+    auto& markers = visualizer_.markers(viz_topic_);
+    if (z_max - z_min < 1e-3) {
+        markers.addLineStrip(points, 0.05, low);
+    } else {
+        const viz::ColorScale scale(z_min, z_max, low, high);
+        for (std::size_t i = 1; i < points.size(); ++i) {
+            const double height = std::midpoint(path.poses[i - 1].position.z,
+                                                path.poses[i].position.z);
+            markers.addLine(points[i - 1], points[i], 0.05, scale.at(height));
+        }
+    }
+    markers.addSphere(points.front(), 0.07, viz::Color{0.1f, 0.55f, 1.0f});
+    markers.addSphere(points.back(), 0.08, viz::Color{1.0f, 0.2f, 0.85f});
+    visualizer_.publish(markers, common::Frame::World);
+}
+
+void AstarPathSearch::visualizeFailure(const Position3D& goal)
+{
+    if (!visualizationEnabled()) return;
+    if (!std::isfinite(goal.x) || !std::isfinite(goal.y) || !std::isfinite(goal.z)) return;
+    auto& markers = visualizer_.markers(viz_topic_);
+    markers.addSphere({goal.x, goal.y, goal.z + viz_z_offset_}, 0.09, viz::ColorName::RED);
+    visualizer_.publish(markers, common::Frame::World);
 }
 
 AstarPathSearch::Result AstarPathSearch::plan(
@@ -40,35 +101,27 @@ AstarPathSearch::Result AstarPathSearch::plan(
     const IWorldView& world_view)
 {
     const double step = world_view.getStepSize();
-
-    auto worldToCell = [step](double x, double y, double z) -> astar::Vec3 {
-        return {
-            static_cast<int>(std::floor(x / step)),
-            static_cast<int>(std::floor(y / step)),
-            static_cast<int>(std::floor(z / step))
-        };
-    };
-
-    auto cellCentre = [step](const astar::Vec3& c) -> Position3D {
-        return { (c.x + 0.5) * step,
-                 (c.y + 0.5) * step,
-                 (c.z + 0.5) * step };
-    };
-
     auto is_walkable = [&](const astar::Vec3& c) -> bool {
-        return world_view.isWalkable(cellCentre(c));
+        return world_view.isCellWalkable(c);
     };
     auto get_cost = [&](const astar::Vec3& c) -> double {
-        return world_view.getCost(cellCentre(c));
+        return world_view.getCost(world_view.cellToWorld(c));
     };
 
+    if (!(step > 0.0) || !std::isfinite(step)) return std::nullopt;
     if (ctx.ref_traj.poses.empty()) return std::nullopt;
 
     const auto& sp = ctx.robot_state.pose.position;
     const auto& gp = ctx.ref_traj.poses.back().position;
 
-    astar::Vec3 start = worldToCell(sp.x, sp.y, sp.z);
-    astar::Vec3 goal  = worldToCell(gp.x, gp.y, gp.z);
+    const auto start_cell = world_view.worldToCell({sp.x, sp.y, sp.z});
+    const auto goal_cell = world_view.worldToCell({gp.x, gp.y, gp.z});
+    if (!start_cell || !goal_cell) {
+        visualizeFailure({gp.x, gp.y, gp.z});
+        return std::nullopt;
+    }
+    const astar::Vec3 start = *start_cell;
+    const astar::Vec3 goal = *goal_cell;
 
     astar::AStarAlgorithm algo(is_walkable, get_cost);
     algo.setConnectivity(connectivity_);
@@ -78,16 +131,39 @@ AstarPathSearch::Result AstarPathSearch::plan(
     algo.setMaxPlanningTime(max_planning_time_);
     algo.setMovementWeight(movement_weight_);
     algo.setGreedyWeight(greedy_weight_);
+    algo.setEdgeCost([&](const astar::Vec3& from, const astar::Vec3& to, double weight) {
+        return world_view.computeEdgeCost(from, to, weight);
+    });
+    algo.setGoalChecker([&](const astar::Vec3& current, const astar::Vec3& target) {
+        return world_view.isGoalCell(current, target);
+    });
+    algo.setCellDistance([&](const astar::Vec3& a, const astar::Vec3& b) {
+        return world_view.cellDistance(a, b);
+    });
+    if (world_view.estimateHeuristic(start, goal, movement_weight_).has_value()) {
+        algo.setCustomHeuristic([&](const astar::Vec3& from, const astar::Vec3& to, double weight) {
+            const auto estimate = world_view.estimateHeuristic(from, to, weight);
+            return estimate.value_or(std::numeric_limits<double>::quiet_NaN());
+        });
+    }
+    if (world_view.hasExtraEdges()) {
+        algo.setExtraEdges([&](const astar::Vec3& from, double weight,
+                               std::vector<astar::GraphEdge>& edges) {
+            world_view.getExtraEdges(from, weight, edges);
+        });
+    }
 
     auto cell_path = algo.findPath(start, goal);
-    if (!cell_path)
+    if (!cell_path) {
+        visualizeFailure({gp.x, gp.y, gp.z});
         return std::nullopt;
+    }
 
     OutputTrajectoryT<AstarPathSearch> output;
     output.poses.reserve(cell_path->size());
 
     for (const auto& cell : *cell_path) {
-        Position3D w = cellCentre(cell);
+        Position3D w = world_view.cellToWorld(cell);
         geometry_msgs::msg::Pose p;
         p.position.x    = w.x;
         p.position.y    = w.y;
@@ -96,6 +172,7 @@ AstarPathSearch::Result AstarPathSearch::plan(
         output.poses.push_back(p);
     }
 
+    visualizePath(output);
     return output;
 }
 

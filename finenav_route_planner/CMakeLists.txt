@@ -52,7 +52,7 @@ if (BUILD_TESTING)
         src/astar/astar_algorithm.cpp
         src/astar_path_search.cpp
     )
-    ament_target_dependencies(astar_test finenav_core finenav_common finenav_interfaces rclcpp)
+    ament_target_dependencies(astar_test finenav_core finenav_common finenav_interfaces finenav_visualizer rclcpp)
     target_include_directories(astar_test PRIVATE test)
     target_link_libraries(astar_test astar_params)
 

@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <geometry_msgs/msg/pose.hpp>
+#include <limits>
 
 #include "finenav_core/algo_register_macros.hpp"
 
@@ -38,25 +39,11 @@ BfsPathSearch::Result BfsPathSearch::plan(
     if (step <= 0.0 || !std::isfinite(step))
         return std::nullopt;
 
-    auto worldToCell = [step](double x, double y, double z) -> astar::Vec3 {
-        return {
-            static_cast<int>(std::floor(x / step)),
-            static_cast<int>(std::floor(y / step)),
-            static_cast<int>(std::floor(z / step))
-        };
-    };
-
-    auto cellCentre = [step](const astar::Vec3& c) -> Position3D {
-        return { (c.x + 0.5) * step,
-                 (c.y + 0.5) * step,
-                 (c.z + 0.5) * step };
-    };
-
     auto is_walkable = [&](const astar::Vec3& c) -> bool {
-        return world_view.isWalkable(cellCentre(c));
+        return world_view.isCellWalkable(c);
     };
     auto get_cost = [&](const astar::Vec3& c) -> double {
-        return world_view.getCost(cellCentre(c));
+        return world_view.getCost(world_view.cellToWorld(c));
     };
 
     if (ctx.ref_traj.poses.empty()) return std::nullopt;
@@ -64,8 +51,11 @@ BfsPathSearch::Result BfsPathSearch::plan(
     const auto& sp = ctx.robot_state.pose.position;
     const auto& gp = ctx.ref_traj.poses.back().position;
 
-    const astar::Vec3 start = worldToCell(sp.x, sp.y, sp.z);
-    const astar::Vec3 goal  = worldToCell(gp.x, gp.y, gp.z);
+    const auto start_cell = world_view.worldToCell({sp.x, sp.y, sp.z});
+    const auto goal_cell = world_view.worldToCell({gp.x, gp.y, gp.z});
+    if (!start_cell || !goal_cell) return std::nullopt;
+    const astar::Vec3 start = *start_cell;
+    const astar::Vec3 goal = *goal_cell;
 
     // Zero heuristic expands cells in accumulated-cost order (Dijkstra).
     astar::AStarAlgorithm algo(is_walkable, get_cost);
@@ -75,6 +65,21 @@ BfsPathSearch::Result BfsPathSearch::plan(
     algo.setMaxIterations(max_iterations_);
     algo.setMaxPlanningTime(max_planning_time_);
     algo.setMovementWeight(movement_weight_);
+    algo.setEdgeCost([&](const astar::Vec3& from, const astar::Vec3& to, double weight) {
+        return world_view.computeEdgeCost(from, to, weight);
+    });
+    algo.setGoalChecker([&](const astar::Vec3& current, const astar::Vec3& target) {
+        return world_view.isGoalCell(current, target);
+    });
+    algo.setCellDistance([&](const astar::Vec3& a, const astar::Vec3& b) {
+        return world_view.cellDistance(a, b);
+    });
+    if (world_view.hasExtraEdges()) {
+        algo.setExtraEdges([&](const astar::Vec3& from, double weight,
+                               std::vector<astar::GraphEdge>& edges) {
+            world_view.getExtraEdges(from, weight, edges);
+        });
+    }
 
     auto cell_path = algo.findPath(start, goal);
     if (!cell_path)
@@ -84,7 +89,7 @@ BfsPathSearch::Result BfsPathSearch::plan(
     output.poses.reserve(cell_path->size());
 
     for (const auto& cell : *cell_path) {
-        const Position3D w = cellCentre(cell);
+        const Position3D w = world_view.cellToWorld(cell);
         geometry_msgs::msg::Pose p;
         p.position.x    = w.x;
         p.position.y    = w.y;
