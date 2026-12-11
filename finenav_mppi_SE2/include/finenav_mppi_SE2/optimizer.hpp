@@ -198,7 +198,10 @@ class Optimizer {
     }
 
     /// Clear optimization state and regenerate sampling noise.
-    void reset() { resetOptimizationState(settings_.time_steps); }
+    void reset() {
+        fallback_retry_count_ = 0;
+        resetOptimizationState(settings_.time_steps);
+    }
 
   protected:
     void resetOptimizationState(unsigned int steps) {
@@ -573,17 +576,15 @@ class Optimizer {
      * @return True when optimization should retry; throws when retries are exhausted.
      */
     bool fallback(bool fail) {
-        static size_t counter = 0;
-
         if (!fail) {
-            counter = 0;
+            fallback_retry_count_ = 0;
             return false;
         }
 
         resetOptimizationState(active_time_steps_);
 
-        if (++counter > settings_.retry_attempt_limit) {
-            counter = 0;
+        if (++fallback_retry_count_ > settings_.retry_attempt_limit) {
+            fallback_retry_count_ = 0;
             throw std::runtime_error("Optimizer fail to compute path");
         }
 
@@ -600,6 +601,7 @@ class Optimizer {
 
     models::OptimizerSettings settings_;
     unsigned int active_time_steps_{0};
+    size_t fallback_retry_count_{0};
     bool regenerate_noises_{true};
 
     models::State state_;

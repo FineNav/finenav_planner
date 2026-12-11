@@ -33,6 +33,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <exception>
 #include <stdexcept>
 #include <utility>
 
@@ -157,7 +158,13 @@ MPPISE2::plan(const Context& ctx, const IWorldView& world_view) {
     pose.header.frame_id = "map";
 
     const auto optimize_started = Clock::now();
-    const auto result = optimizer_.evalControl(pose, robot_state.twist, path_, world_view);
+    mppi::OptimizationResult result;
+    try {
+        result = optimizer_.evalControl(pose, robot_state.twist, path_, world_view);
+    } catch (const std::exception& e) {
+        RCLCPP_WARN(logger_, "[MPPISE2] evalControl failed: %s", e.what());
+        return std::nullopt;
+    }
     const double optimize_ms = Ms(Clock::now() - optimize_started).count();
 
     if (visualizer_enabled_) {

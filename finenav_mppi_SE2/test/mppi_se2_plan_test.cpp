@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -36,6 +37,13 @@ class TestWorldView final : public IWorldView {
 
   private:
     mutable std::atomic<std::size_t> cost_queries_{0};
+};
+
+class CollidingWorldView final : public IWorldView {
+  public:
+    bool isCollision(float, float, float) const override { return true; }
+
+    int getCost(float, float, float) const override { return 0; }
 };
 
 class ConcurrentWorldView final : public IWorldView {
@@ -144,6 +152,24 @@ TEST(MPPISE2PlanTest, PlanReturnsFiniteBoundedTrajectory) {
     ASSERT_TRUE(result.has_value());
     expectFiniteBoundedOutput(*result, params);
     EXPECT_GT(world_view.costQueries(), 0u);
+}
+
+TEST(MPPISE2PlanTest, CollisionFailureReturnsNoPlanAndRecovers) {
+    const auto params = makePlannerParams();
+    MPPISE2 planner;
+    planner.configure(params);
+    const auto ctx = makeContext();
+    CollidingWorldView colliding_view;
+    TestWorldView free_view;
+    std::optional<finenav::core::OutputTrajectoryT<MPPISE2>> result;
+
+    ASSERT_NO_THROW(result = planner.plan(ctx, colliding_view));
+    EXPECT_FALSE(result.has_value());
+
+    ASSERT_NO_THROW(result = planner.plan(ctx, free_view));
+    ASSERT_TRUE(result.has_value());
+    expectFiniteBoundedOutput(*result, params);
+    EXPECT_GT(free_view.costQueries(), 0u);
 }
 
 TEST(MPPISE2PlanTest, ResetAllowsPlanningAgain) {
