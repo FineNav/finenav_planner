@@ -11,6 +11,7 @@ find_package(ament_cmake_auto REQUIRED)
 find_package(finenav_cmake REQUIRED)
 find_package(OpenCV REQUIRED)
 find_package(Eigen3 REQUIRED)
+find_package(nlohmann_json REQUIRED)
 include_directories(include ${OpenCV_INCLUDE_DIRS})
 ament_auto_find_build_dependencies()
 find_package(generate_parameter_library REQUIRED)
@@ -20,6 +21,7 @@ generate_parameter_library(astar_params  astar.yaml)
 generate_parameter_library(bfs_params    bfs.yaml)
 generate_parameter_library(dstarlite_params dstarlite.yaml)
 generate_parameter_library(detour_params    detour.yaml)
+generate_parameter_library(route_params route.yaml)
 
 # ── planner library ─────────────────────────────────────────────────────────
 ament_auto_add_library(finenav_route_planner_lib SHARED
@@ -33,12 +35,18 @@ ament_auto_add_library(finenav_route_planner_lib SHARED
     src/dstarlite_path_search.cpp    # D* Lite planner wrapper
     # Local detour planner (FineNav PlannerConcept)
     src/detour_planner.cpp
+    # Topological route planner
+    src/route/route_graph.cpp
+    src/route/route_search.cpp
+    src/route_path_search.cpp
 )
 target_link_libraries(finenav_route_planner_lib
     astar_params
     bfs_params
     dstarlite_params
     detour_params
+    route_params
+    nlohmann_json::nlohmann_json
     ${OpenCV_LIBS}
     Eigen3::Eigen
 )
@@ -83,6 +91,9 @@ if (BUILD_TESTING)
     target_include_directories(detour_test PRIVATE test)
     target_link_libraries(detour_test detour_params)
 
+    ament_add_gtest(route_test test/route_test.cpp)
+    target_link_libraries(route_test finenav_route_planner_lib route_params)
+
     # performance benchmark (google benchmark, no ROS runtime deps)
     add_subdirectory(benchmark)
 endif ()
@@ -90,13 +101,14 @@ endif ()
 # ── standalone eval (always built, no ROS deps) ─────────────────────────────
 add_subdirectory(eval)
 
-install(TARGETS astar_params bfs_params dstarlite_params detour_params
+install(TARGETS astar_params bfs_params dstarlite_params detour_params route_params
         EXPORT export_${PROJECT_NAME}_params
         ARCHIVE DESTINATION lib
         LIBRARY DESTINATION lib
         RUNTIME DESTINATION bin
 )
 ament_export_targets(export_${PROJECT_NAME}_params HAS_LIBRARY_TARGET)
+ament_export_dependencies(nlohmann_json)
 install(FILES LICENSE DESTINATION share/${PROJECT_NAME})
 
 finenav_register_algo_plugin(finenav_route_planner_lib)

@@ -1,0 +1,40 @@
+route_planner:
+  path_density:
+    type: double
+    default_value: 0.05
+    description: "Maximum spacing between route samples (m)"
+    validation:
+      gt<>: [0.0]
+  obstacle_cost_weight:
+    type: double
+    default_value: 1.0
+    description: "Weight applied to occupancy costs during snapping"
+    validation:
+      gt_eq<>: [0.0]
+  include_connectors:
+    type: bool
+    default_value: true
+    description: "Include obstacle-aware connectors at both ends of the trimmed route"
+  max_planning_time:
+    type: double
+    default_value: 5.0
+    description: "Time limit for each snap search (s)"
+    validation:
+      gt<>: [0.0]
+
+  # Visualization
+  viz_enabled:
+    type: bool
+    default_value: true
+    description: "Publish the planned 3D global path via FineNavVisualizer."
+  viz_topic:
+    type: string
+    default_value: "/global_path_viz"
+    description: "MarkerArray topic for 3D global path visualization."
+  viz_z_offset:
+    type: double
+    default_value: 0.06
+    description: "Vertical lift applied to path markers to avoid costmap overlap (m)."
+    validation:
+      gt_eq<>: [0.0]
+

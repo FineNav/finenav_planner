@@ -9,7 +9,7 @@
     <name>finenav_route_planner</name>
     <version>0.1.0</version>
     <description>
-        FineNav-Engine planners: grid A*, Dijkstra, D* Lite incremental search, and local detours.
+        FineNav-Engine planners: grid A*, Dijkstra, D* Lite incremental search, local detours, and topological routing.
         Self-contained with no intra-finenav_planner cross-package dependencies.
     </description>
 
@@ -29,6 +29,7 @@
     <depend>finenav_visualizer</depend>
     <depend>generate_parameter_library</depend>
     <depend>opencv</depend>
+    <depend>nlohmann-json-dev</depend>
 
     <test_depend>benchmark</test_depend>
 
