@@ -20,7 +20,6 @@ find_package(generate_parameter_library REQUIRED)
 generate_parameter_library(astar_params  astar.yaml)
 generate_parameter_library(bfs_params    bfs.yaml)
 generate_parameter_library(dstarlite_params dstarlite.yaml)
-generate_parameter_library(detour_params    detour.yaml)
 generate_parameter_library(route_params route.yaml)
 
 # ── planner library ─────────────────────────────────────────────────────────
@@ -33,8 +32,6 @@ ament_auto_add_library(finenav_route_planner_lib SHARED
     src/astar_path_search.cpp
     src/bfs_path_search.cpp          # BFS = AStarAlgorithm(Heuristic::Zero)
     src/dstarlite_path_search.cpp    # D* Lite planner wrapper
-    # Local detour planner (FineNav PlannerConcept)
-    src/detour_planner.cpp
     # Topological route planner
     src/route/route_graph.cpp
     src/route/route_search.cpp
@@ -44,7 +41,6 @@ target_link_libraries(finenav_route_planner_lib
     astar_params
     bfs_params
     dstarlite_params
-    detour_params
     route_params
     nlohmann_json::nlohmann_json
     ${OpenCV_LIBS}
@@ -82,15 +78,6 @@ if (BUILD_TESTING)
     target_include_directories(dstarlite_test PRIVATE test)
     target_link_libraries(dstarlite_test dstarlite_params)
 
-    ament_add_gtest(detour_test
-        test/detour_test.cpp
-        src/astar/astar_algorithm.cpp      # obstacle-aware snap search (findPathToAny)
-        src/detour_planner.cpp
-    )
-    ament_target_dependencies(detour_test finenav_core finenav_common finenav_interfaces rclcpp geometry_msgs)
-    target_include_directories(detour_test PRIVATE test)
-    target_link_libraries(detour_test detour_params)
-
     ament_add_gtest(route_test test/route_test.cpp)
     target_link_libraries(route_test finenav_route_planner_lib route_params)
 
@@ -101,7 +88,7 @@ endif ()
 # ── standalone eval (always built, no ROS deps) ─────────────────────────────
 add_subdirectory(eval)
 
-install(TARGETS astar_params bfs_params dstarlite_params detour_params route_params
+install(TARGETS astar_params bfs_params dstarlite_params route_params
         EXPORT export_${PROJECT_NAME}_params
         ARCHIVE DESTINATION lib
         LIBRARY DESTINATION lib

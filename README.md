@@ -9,7 +9,8 @@
 | `finenav_route_planner` | `AstarPathSearch` | `astar_planner` | 均匀栅格 A* 路径搜索 |
 | `finenav_route_planner` | `BfsPathSearch` | `bfs_planner` | 零启发式 Dijkstra 搜索，按累计代价扩展 |
 | `finenav_route_planner` | `DStarLitePathSearch` | `dstarlite_planner` | 复用搜索状态，同步障碍变化后增量重规划 |
-| `finenav_route_planner` | `DetourPlanner` | `detour_planner` | 在参考路径上检测堵塞并生成二维绕行连接段 |
+| `finenav_route_planner` | `RoutePathSearch` | `route_planner` | 在有向拓扑路网上搜索路径并连接起终点 |
+| `finenav_detour_planner` | `DetourPlanner` | `finenav_detour_planner` | 检测参考路径堵塞，支持 2D 与 SE(2) 绕行搜索和堵塞释放迟滞 |
 | `finenav_rotate_shim` | `RotateShim` | `finenav_rotate_shim` | 跟踪路径前原地旋转，对齐前方采样点方向 |
 | `finenav_mppi_SE2` | `MPPISE2` | `finenav_mppi_SE2` | 在 SE(2) 空间中优化局部轨迹和控制序列 |
 
@@ -17,7 +18,8 @@
 
 ## 使用说明
 
-- [栅格规划与局部绕障](finenav_route_planner/README.md)：地图接口、参数、测试和算法评估。
+- [栅格与拓扑规划](finenav_route_planner/README.md)：地图接口、参数、测试和算法评估。
+- [局部绕障](finenav_detour_planner/README.md)：独立 WorldView 接口、重接搜索与迟滞参数。
 - [MPPI](finenav_mppi_SE2/README.md)：运动模型、critic 配置和 WorldView 要求。
 - [RotateShim](finenav_rotate_heading_aligner/README.md)：旋转参数及规划结果约定。
 
@@ -31,7 +33,7 @@
 
 ```bash
 colcon build --symlink-install --packages-up-to \
-  finenav_route_planner finenav_mppi_SE2 finenav_rotate_shim
+  finenav_route_planner finenav_detour_planner finenav_mppi_SE2 finenav_rotate_shim
 source install/setup.bash
 ```
 

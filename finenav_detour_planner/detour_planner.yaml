@@ -1,0 +1,27 @@
+finenav_detour_planner:
+  scan_distance_m:
+    type: double
+    default_value: 5.0
+    description: "Forward distance along the reference to scan for blockages (m)."
+  blockage_threshold:
+    type: double
+    default_value: 0.8
+    description: "Normalized waypoint cost at or above which a detour is requested."
+  reconnect_offset_m:
+    type: double
+    default_value: 1.0
+    description: "Distance along the reference beyond the blockage before rejoining (m)."
+  obstacle_cost_weight:
+    type: double
+    default_value: 1.0
+    description: "Multiplier for normalized obstacle costs in the search."
+    validation:
+      gt_eq<>: [0.0]
+  max_planning_time:
+    type: double
+    default_value: 0.1
+    description: "Wall-clock budget for each connector search (s)."
+  blockage_release_frames:
+    type: int
+    default_value: 5
+    description: "Consecutive clear scans before releasing a blockage. Non-positive disables hysteresis."

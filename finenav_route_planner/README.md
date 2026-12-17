@@ -1,6 +1,6 @@
 # finenav_route_planner
 
-FineNav-Engine 的栅格路径规划与局部绕障插件。
+FineNav-Engine 的栅格路径规划与拓扑路网规划插件。
 
 ## 规划器
 
@@ -9,23 +9,21 @@ FineNav-Engine 的栅格路径规划与局部绕障插件。
 | `AstarPathSearch` | `astar_planner` | 使用启发函数进行均匀栅格 A* 搜索 |
 | `BfsPathSearch` | `bfs_planner` | 使用零启发式 Dijkstra 搜索，寻找累计代价最小的路径 |
 | `DStarLitePathSearch` | `dstarlite_planner` | 保存 g/rhs 与优先队列，同步障碍变化后增量重规划 |
-| `DetourPlanner` | `detour_planner` | 沿参考轨迹检测堵塞，并搜索可达参考点以生成二维绕行连接段 |
+| `RoutePathSearch` | `route_planner` | 在有向拓扑路网上搜索路径并连接起终点 |
 
 A*、Dijkstra、D* Lite 从机器人当前位置搜索到 `ctx.ref_traj` 的末位姿，支持二维 4/8 连通和三维 6/18/26 连通。`BfsPathSearch` 仅在所有边代价相等时等价于经典 BFS；对角步长会影响边代价。
 
-Detour 固定使用 XY 平面的 8 连通搜索。它从距离机器人最近的参考点开始检查前方堵塞，按累计代价选择可达的重接点。搜索成功时输出机器人当前位置到重接点的连接段，再拼接参考轨迹后缀。参考轨迹为空时返回有效的空输出；步长非正、起点不可通行或搜索失败时透传原参考轨迹，由上层决定后续处理。
-
 ## WorldView
 
-A*、Dijkstra、Detour 共用 [astar::IWorldView](include/finenav_route_planner/common/world_view.hpp)。
+A*、Dijkstra 共用 [astar::IWorldView](include/finenav_route_planner/common/world_view.hpp)。
 
 | 接口 | 要求 |
 |---|---|
 | `isWalkable(p)` | 判断世界坐标位置是否可通行，统一处理障碍物、未知区域和地图边界 |
-| `getCost(p)` | 返回非负的额外通行代价；Detour 要求归一化到 `[0, 1]` |
+| `getCost(p)` | 返回非负的额外通行代价 |
 | `getStepSize()` | 返回有限且大于零的栅格间距，单位 m |
 
-输入位置使用 `WORLD_FIXED_FRAME`，单位为米。搜索栅格锚定世界原点，按 `floor(position / step)` 离散，单元中心为 `(index + 0.5) * step`。A*、Dijkstra、D* Lite 输出栅格中心位置，姿态使用单位四元数。Detour 连接段在 XY 平面生成，保留参考后缀中的原有位姿。
+输入位置使用 `WORLD_FIXED_FRAME`，单位为米。搜索栅格锚定世界原点，按 `floor(position / step)` 离散，单元中心为 `(index + 0.5) * step`。A*、Dijkstra、D* Lite 输出栅格中心位置，姿态使用单位四元数。
 
 [DStarLitePathSearch::IWorldView](include/finenav_route_planner/dstarlite_path_search.hpp) 还需提供 `rows()`、`cols()` 和 `layers()`；`layers()` 默认返回 1。三个维度必须为正，起点和目标的栅格索引须满足 `0 <= x < cols`、`0 <= y < rows`、`0 <= z < layers`。
 
@@ -35,13 +33,12 @@ D* Lite 在同目标的后续规划中通过 `syncMap()` 扫描全图并同步�
 
 - A* / Dijkstra：`step_cost * (movement_weight + getCost(p))`。
 - D* Lite：`step_cost * (movement_weight + terrain_weight * getCost(p))`。
-- Detour：`step_cost * (1 + obstacle_cost_weight * getCost(p))`。
 
 公共接口与搜索辅助代码位于 `include/finenav_route_planner/common/`，A* 与 D* Lite 的核心实现分别位于 `astar/` 和 `dstarlite/` 子目录。
 
 ## 参数
 
-参数定义分别见 [astar.yaml](astar.yaml)、[bfs.yaml](bfs.yaml)、[dstarlite.yaml](dstarlite.yaml) 和 [detour.yaml](detour.yaml)，由 `generate_parameter_library` 生成。
+参数定义分别见 [astar.yaml](astar.yaml)、[bfs.yaml](bfs.yaml)、[dstarlite.yaml](dstarlite.yaml) 和 [route.yaml](route.yaml)，由 `generate_parameter_library` 生成。
 
 ### AstarPathSearch（命名空间 `astar_planner`）
 
@@ -79,19 +76,9 @@ D* Lite 在同目标的后续规划中通过 `syncMap()` 扫描全图并同步�
 | `greedy_weight` | double | 1.0 | D* Lite 优先级中的启发项系数，大于 1 时更偏重启发引导 |
 | `terrain_weight` | double | 1.0 | 地形代价乘子（边代价 = 步长 × (movement_weight + terrain_weight × cost)） |
 
-### DetourPlanner（命名空间 `detour_planner`）
-
-| 参数 | 类型 | 默认 | 说明 |
-|---|---|---|---|
-| `scan_distance_m` | double | 5.0 | 沿参考轨迹向前扫描堵塞的最远距离（m） |
-| `blockage_threshold` | double | 0.8 | 软堵塞：归一化代价（0-1）达到此值即触发绕行；`isWalkable()` 为 false 的路径点始终触发 |
-| `reconnect_offset_m` | double | 1.0 | 重接候选起点沿参考轨迹越过堵塞点的距离（m），最长推进到轨迹终点 |
-| `obstacle_cost_weight` | double | 1.0 | 绕行搜索中地图代价的系数（0 = 忽略代价，越大越避障） |
-| `max_planning_time` | double | 0.1 | 单次绕行搜索的最大耗时（s） |
-
 ## 示例
 
-在 ROS 2 参数文件中，将以下参数放在对应节点的 `ros__parameters` 下。四个规划器的参数命名空间相互独立，默认值如下：
+在 ROS 2 参数文件中，将以下参数放在对应节点的 `ros__parameters` 下。以下为三个栅格规划器的默认值。
 
 ```yaml
 astar_planner:
@@ -120,13 +107,6 @@ dstarlite_planner:
   movement_weight: 1.0
   greedy_weight: 1.0
   terrain_weight: 1.0
-
-detour_planner:
-  scan_distance_m: 5.0
-  blockage_threshold: 0.8
-  reconnect_offset_m: 1.0
-  obstacle_cost_weight: 1.0
-  max_planning_time: 0.1
 ```
 
 ## 构建与验证
@@ -140,7 +120,7 @@ colcon test --packages-select finenav_route_planner --event-handlers console_dir
 colcon test-result --verbose
 ```
 
-单元测试目标为 `astar_test`、`bfs_test`、`dstarlite_test` 和 `detour_test`。算法基准程序运行方式：
+单元测试目标为 `astar_test`、`bfs_test`、`dstarlite_test` 和 `route_test`。算法基准程序运行方式：
 
 ```bash
 ./build/finenav_route_planner/benchmark/route_planner_benchmark
