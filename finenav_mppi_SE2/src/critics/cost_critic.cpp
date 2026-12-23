@@ -71,10 +71,6 @@ void CostCritic::executeTrajectories(std::size_t count, const std::function<void
     std::atomic<bool> cancelled{false};
     std::atomic<int> observed_threads{1};
     auto invoke = [&](std::size_t index) {
-        int observed = observed_threads.load(std::memory_order_relaxed);
-        const int active_threads = omp_get_num_threads();
-        while (active_threads > observed &&
-               !observed_threads.compare_exchange_weak(observed, active_threads, std::memory_order_relaxed)) {}
         if (cancelled.load(std::memory_order_relaxed)) {
             return;
         }
@@ -90,9 +86,14 @@ void CostCritic::executeTrajectories(std::size_t count, const std::function<void
     };
     const int threads = static_cast<int>(execution_options_.num_threads);
     const int chunk = static_cast<int>(execution_options_.chunk_size);
-#pragma omp parallel for schedule(dynamic, chunk) num_threads(threads)
-    for (std::int64_t index = 0; index < static_cast<std::int64_t>(count); ++index) {
-        invoke(static_cast<std::size_t>(index));
+#pragma omp parallel num_threads(threads)
+    {
+#pragma omp single nowait
+        observed_threads.store(omp_get_num_threads(), std::memory_order_relaxed);
+#pragma omp for schedule(dynamic, chunk)
+        for (std::int64_t index = 0; index < static_cast<std::int64_t>(count); ++index) {
+            invoke(static_cast<std::size_t>(index));
+        }
     }
     if (first_exception) {
         std::rethrow_exception(first_exception);
@@ -134,6 +135,7 @@ void CostCritic::score(CriticData& data, const IWorldView& world_view) {
     executeTrajectories(static_cast<std::size_t>(trajectory_count), [&](std::size_t trajectory_index) {
         const Eigen::Index i = static_cast<Eigen::Index>(trajectory_index);
         bool trajectory_collide = false;
+        float traj_cost = 0.0f;
         const auto& traj = data.trajectories;
 
         for (Eigen::Index j = 0; j < traj_len; ++j) {
@@ -145,13 +147,11 @@ void CostCritic::score(CriticData& data, const IWorldView& world_view) {
             const float pose_cost =
                 static_cast<float>(world_view.getCost(traj.x(i, j), traj.y(i, j), traj.yaws(i, j)));
             if (!near_goal) {
-                repulsive_cost[i] += pose_cost;
+                traj_cost += pose_cost;
             }
         }
 
-        if (trajectory_collide) {
-            repulsive_cost[i] = std::numeric_limits<float>::max();
-        }
+        repulsive_cost[i] = trajectory_collide ? std::numeric_limits<float>::max() : traj_cost;
         collision_flags[trajectory_index] = trajectory_collide ? 1U : 0U;
     });
 

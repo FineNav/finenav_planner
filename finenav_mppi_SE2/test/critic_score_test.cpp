@@ -320,6 +320,25 @@ TEST(CriticScoreTest, PathAngleCriticScoresHeadingError) {
     expectPositiveCosts(fixture);
 }
 
+TEST(CriticScoreTest, PathAngleCriticScoresHeadingErrorWithReversingAllowed) {
+    finenav_mppi_SE2::Params params;
+    params.vx_min = -0.2;
+    params.PathAngleCritic.offset_from_furthest = 1;
+    params.PathAngleCritic.max_angle_to_furthest = 0.1;
+    CriticTestData fixture;
+    fixture.state.pose.pose.position.x = 0.9;
+    fixture.state.local_path_length = 0.5F;
+    fixture.path.y(2) = 1.0f;
+    fixture.data.furthest_reached_path_point = 1;
+    TestWorldView world_view;
+    PathAngleCritic critic;
+    critic.initialize(params);
+
+    critic.score(fixture.data, world_view);
+
+    expectPositiveCosts(fixture);
+}
+
 TEST(CriticScoreTest, PathAlignCriticScoresLateralDeviation) {
     finenav_mppi_SE2::Params params;
     params.PathAlignCritic.offset_from_furthest = 1;

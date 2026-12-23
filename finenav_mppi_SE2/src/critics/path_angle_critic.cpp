@@ -74,15 +74,16 @@ void PathAngleCritic::score(CriticData& data, const IWorldView& world_view) {
     const auto yaws_between_points =
         (goal_y - data.trajectories.y).binaryExpr(goal_x - data.trajectories.x, [](float y, float x) {
             return std::atan2(y, x);
-        });
+        }).eval();
 
     const auto yaws = utils::shortest_angular_distance(data.trajectories.yaws, yaws_between_points).abs().eval();
 
     if (reversing_allowed_ && !forward_preference_) {
+        const auto flipped_yaws = utils::normalize_angles(yaws_between_points.array() + static_cast<float>(M_PI));
         const auto yaws_between_points_corrected =
-            (yaws < M_PI_2).select(yaws_between_points, utils::normalize_angles(yaws_between_points.array() + M_PI));
+            (yaws < M_PI_2).select(yaws_between_points, flipped_yaws).eval();
         const auto corrected_yaws =
-            utils::shortest_angular_distance(data.trajectories.yaws, yaws_between_points_corrected).abs();
+            utils::shortest_angular_distance(data.trajectories.yaws, yaws_between_points_corrected).abs().eval();
         data.costs += (corrected_yaws.rowwise().mean() * weight_).pow(power_);
         RCLCPP_DEBUG(logger_, "Scored");
     } else {
