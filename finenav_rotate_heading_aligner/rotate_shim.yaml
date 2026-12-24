@@ -12,3 +12,9 @@ finenav_rotate_shim:
     type: double
     default_value: 0.1
     description: "Heading error below which rotation is considered complete [rad]"
+  collision_check_step_rad:
+    type: double
+    default_value: 0.05
+    description: "Angular interval between rotation collision checks [rad]"
+    validation:
+      gt<>: [0.0]

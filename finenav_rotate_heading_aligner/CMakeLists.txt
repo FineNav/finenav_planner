@@ -58,4 +58,10 @@ install(DIRECTORY LICENSES DESTINATION share/${PROJECT_NAME})
 
 finenav_register_algo_plugin(finenav_rotate_shim)
 
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(rotate_shim_test test/rotate_shim_test.cpp)
+  target_link_libraries(rotate_shim_test finenav_rotate_shim)
+endif()
+
 ament_package()

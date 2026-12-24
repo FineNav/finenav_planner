@@ -28,6 +28,8 @@
 #include "finenav_rotate_shim/rotate_shim.hpp"
 
 #include <algorithm>
+#include <rclcpp/clock.hpp>
+#include <rclcpp/logging.hpp>
 #include <cmath>
 
 #include "finenav_core/algo_register_macros.hpp"
@@ -39,6 +41,7 @@ void RotateShim::configure(const ConfigType& params)
   forward_sampling_distance_ = params.forward_sampling_distance;
   angular_speed_             = params.angular_speed;
   angular_dist_threshold_    = params.angular_dist_threshold;
+  collision_check_step_rad_  = params.collision_check_step_rad;
 }
 
 void RotateShim::reset()
@@ -46,70 +49,60 @@ void RotateShim::reset()
 }
 
 std::optional<Trajectory<RotateShim::OutputProfile>> RotateShim::plan(
-    const Context& ctx)
+    const Context& ctx, const IWorldView& world_view)
 {
-  const auto& ref_traj = ctx.ref_traj;
-
-  // 空路径时输出当前位姿和零速度，使跟踪循环继续等待参考路径。
-  if (ref_traj.poses.empty()) {
-    Trajectory<RotateShim::OutputProfile> output;
-    geometry_msgs::msg::Pose p;
-    p.position.x = ctx.robot_state.pose.position.x;
-    p.position.y = ctx.robot_state.pose.position.y;
-    p.position.z = ctx.robot_state.pose.position.z;
-    p.orientation.w = ctx.robot_state.pose.orientation.w;
-    p.orientation.x = ctx.robot_state.pose.orientation.x;
-    p.orientation.y = ctx.robot_state.pose.orientation.y;
-    p.orientation.z = ctx.robot_state.pose.orientation.z;
-    output.poses.push_back(p);
-    output.twists.push_back(geometry_msgs::msg::Twist{});
+  const auto& pose = ctx.robot_state.pose;
+  const auto command = [&pose](double angular_speed) {
+    Trajectory<OutputProfile> output;
+    auto& p = output.poses.emplace_back();
+    p.position.x = pose.position.x;
+    p.position.y = pose.position.y;
+    p.position.z = pose.position.z;
+    p.orientation.w = pose.orientation.w;
+    p.orientation.x = pose.orientation.x;
+    p.orientation.y = pose.orientation.y;
+    p.orientation.z = pose.orientation.z;
+    output.twists.emplace_back().angular.z = angular_speed;
     return output;
+  };
+
+  if (ctx.ref_traj.poses.empty()) {
+    return command(0.0);
   }
 
-  const auto sampled_pt = getSampledPathPt(ref_traj.poses, forward_sampling_distance_);
-
-  // 世界坐标系中，机器人到采样点的位移。
-  const double dx = sampled_pt.x - ctx.robot_state.pose.position.x;
-  const double dy = sampled_pt.y - ctx.robot_state.pose.position.y;
-
+  const auto sampled_pt = getSampledPathPt(ctx.ref_traj.poses, forward_sampling_distance_);
+  const double rx = pose.position.x;
+  const double ry = pose.position.y;
   geometry_msgs::msg::Quaternion q;
-  q.w = ctx.robot_state.pose.orientation.w;
-  q.x = ctx.robot_state.pose.orientation.x;
-  q.y = ctx.robot_state.pose.orientation.y;
-  q.z = ctx.robot_state.pose.orientation.z;
+  q.w = pose.orientation.w;
+  q.x = pose.orientation.x;
+  q.y = pose.orientation.y;
+  q.z = pose.orientation.z;
   const double current_yaw = yawFromQuat(q);
-
-  const double target_yaw = std::atan2(dy, dx);
+  const double target_yaw = normalizeAngle(std::atan2(sampled_pt.y - ry, sampled_pt.x - rx));
   const double angular_distance = normalizeAngle(target_yaw - current_yaw);
-
-  if (std::abs(angular_distance) < angular_dist_threshold_) {
+  const double arc = std::abs(angular_distance);
+  if (arc < angular_dist_threshold_) {
     return std::nullopt;
   }
 
-  Trajectory<RotateShim::OutputProfile> output;
-  const double sign = (angular_distance > 0.0) ? 1.0 : -1.0;
-
-  // 输出当前位姿和纯旋转速度。
-  geometry_msgs::msg::Pose p;
-  p.position.x = ctx.robot_state.pose.position.x;
-  p.position.y = ctx.robot_state.pose.position.y;
-  p.position.z = ctx.robot_state.pose.position.z;
-  p.orientation.w = ctx.robot_state.pose.orientation.w;
-  p.orientation.x = ctx.robot_state.pose.orientation.x;
-  p.orientation.y = ctx.robot_state.pose.orientation.y;
-  p.orientation.z = ctx.robot_state.pose.orientation.z;
-  output.poses.push_back(p);
-
-  geometry_msgs::msg::Twist twist;
-  twist.linear.x   = 0.0;
-  twist.linear.y   = 0.0;
-  twist.linear.z   = 0.0;
-  twist.angular.x  = 0.0;
-  twist.angular.y  = 0.0;
-  twist.angular.z  = sign * angular_speed_;
-  output.twists.push_back(twist);
-
-  return output;
+  const double sign = angular_distance > 0.0 ? 1.0 : -1.0;
+  double offset = 0.0;
+  while (true) {
+    const bool at_target = offset >= arc;
+    const double sim_yaw = at_target ? target_yaw : normalizeAngle(current_yaw + sign * offset);
+    if (world_view.isCollision(rx, ry, sim_yaw)) {
+      static rclcpp::Clock clock(RCL_STEADY_TIME);
+      RCLCPP_WARN_THROTTLE(rclcpp::get_logger("rotate_shim"), clock, 1000,
+                           "Rotation blocked at yaw %.3f, waiting for clearance", sim_yaw);
+      return command(0.0);
+    }
+    if (at_target) {
+      return command(sign * angular_speed_);
+    }
+    const double next_offset = std::min(arc, offset + collision_check_step_rad_);
+    offset = next_offset > offset ? next_offset : arc;
+  }
 }
 
 geometry_msgs::msg::Point RotateShim::getSampledPathPt(

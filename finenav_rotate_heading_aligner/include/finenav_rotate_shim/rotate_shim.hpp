@@ -49,6 +49,12 @@ using finenav::core::OutputTrajectoryT;
  */
 class RotateShim {
 public:
+  class IWorldView {
+  public:
+    virtual ~IWorldView() = default;
+    virtual bool isCollision(double x, double y, double yaw) const = 0;
+  };
+
   RotateShim() = default;
 
   using ConfigType = finenav_rotate_shim::Params;
@@ -63,9 +69,9 @@ public:
   /**
    * @brief 执行一次旋转规划。
    * @param ctx 包含 robot_state 和 ref_traj
-   * @return 已对齐时返回 nullopt；空路径时返回当前位姿和零速度；否则返回纯旋转轨迹
+   * @return 已对齐时返回 nullopt；空路径或旋转受阻时返回当前位姿和零速度；否则返回纯旋转轨迹
    */
-  std::optional<Trajectory<OutputProfile>> plan(const Context& ctx);
+  std::optional<Trajectory<OutputProfile>> plan(const Context& ctx, const IWorldView& world_view);
 
 private:
   /**
@@ -87,6 +93,7 @@ private:
   double forward_sampling_distance_ = 0.5;
   double angular_speed_             = 0.8;
   double angular_dist_threshold_    = 0.1;
+  double collision_check_step_rad_  = 0.05;
 };
 
 }  // namespace finenav
