@@ -128,6 +128,9 @@ class Optimizer {
         s.constraints.ay_min = static_cast<float>(p.ay_min);
         s.constraints.ay_max = static_cast<float>(p.ay_max);
         s.constraints.az_max = static_cast<float>(p.az_max);
+        s.constraints.vx_feedback_tolerance = static_cast<float>(p.vx_feedback_tolerance);
+        s.constraints.vy_feedback_tolerance = static_cast<float>(p.vy_feedback_tolerance);
+        s.constraints.wz_feedback_tolerance = static_cast<float>(p.wz_feedback_tolerance);
 
         s.sampling_std.vx = p.vx_std;
         s.sampling_std.vy = p.vy_std;
@@ -152,10 +155,16 @@ class Optimizer {
     OptimizationResult evalControl(const geometry_msgs::msg::PoseStamped& robot_pose,
                                    const geometry_msgs::msg::Twist& robot_speed, const nav_msgs::msg::Path& plan,
                                    const finenav_mppi_SE2::IWorldView& world_view) {
+        const bool stop = motion_model_->shouldStopForVelocityLimits(
+            robot_speed.linear.x, robot_speed.linear.y, robot_speed.angular.z);
         prepare(robot_pose, robot_speed, plan);
 
-        if (motion_model_->shouldStopForVelocityLimits(robot_speed.linear.x, robot_speed.linear.y,
-                                                        robot_speed.angular.z)) {
+        if (stop) {
+            static rclcpp::Clock throttle_clock{RCL_STEADY_TIME};
+            RCLCPP_WARN_THROTTLE(logger_, throttle_clock, 2000,
+                                 "Stopping for non-finite or out-of-tolerance feedback "
+                                 "(vx=%.3f, vy=%.3f, wz=%.3f)",
+                                 robot_speed.linear.x, robot_speed.linear.y, robot_speed.angular.z);
             control_sequence_.vx.head(active_time_steps_).setZero();
             control_sequence_.vy.head(active_time_steps_).setZero();
             control_sequence_.wz.head(active_time_steps_).setZero();
@@ -275,8 +284,15 @@ class Optimizer {
         }
 
         const double deceleration = std::abs(s.constraints.ax_min);
-        const double t_brake =
-            deceleration > 1e-6 ? std::abs(state_.speed.linear.x) / deceleration : 0.0;
+        double t_brake = 0.0;
+        // Stop sequences also need a horizon. Only finite longitudinal feedback can size it.
+        float vx = state_.speed.linear.x;
+        if (deceleration > 1e-6 && MotionModel::isFiniteFloat(vx)) {
+            float vy = 0.0F;
+            float wz = 0.0F;
+            motion_model_->clampFeedbackVelocity(vx, vy, wz);
+            t_brake = std::abs(vx) / deceleration;
+        }
         const double steps = std::ceil(std::max({t_pos, t_yaw, t_brake}) / s.model_dt);
         return static_cast<unsigned int>(std::clamp<double>(steps, s.min_time_steps, s.time_steps));
     }
@@ -370,6 +386,7 @@ class Optimizer {
         float previous_vx = state_.speed.linear.x;
         float previous_vy = state_.speed.linear.y;
         float previous_wz = state_.speed.angular.z;
+        motion_model_->clampFeedbackVelocity(previous_vx, previous_vy, previous_wz);
         const auto& limits = settings_.constraints;
         const float dt = settings_.model_dt;
         for (Eigen::Index t = 0; t < controls.vx.size(); ++t) {
@@ -408,20 +425,19 @@ class Optimizer {
    * @param state fill state
    */
     void updateInitialStateVelocities(models::State& state) const {
-        state.vx.col(0).setConstant(state.speed.linear.x);
-        state.wz.col(0).setConstant(state.speed.angular.z);
-
-        if (isHolonomic()) {
-            state.vy.col(0).setConstant(state.speed.linear.y);
-        } else {
-            state.vy.col(0).setZero();
-        }
+        float vx = state.speed.linear.x;
+        float vy = state.speed.linear.y;
+        float wz = state.speed.angular.z;
+        motion_model_->clampFeedbackVelocity(vx, vy, wz);
+        state.vx.col(0).setConstant(vx);
+        state.vy.col(0).setConstant(vy);
+        state.wz.col(0).setConstant(wz);
     }
 
     /**
    * @brief Project each sampled control onto the reachable velocity interval.
    *
-   * The measured velocity is the projection anchor before the horizon. It is
+   * The clamped feedback velocity is the projection anchor before the horizon. It is
    * not stored as an additional rollout knot: state.v(:, t) is the velocity
    * driven by the sampled control at the same t.
    * @param state fill state

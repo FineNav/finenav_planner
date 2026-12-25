@@ -47,6 +47,9 @@ struct ControlConstraints {
     float ay_min{-std::numeric_limits<float>::infinity()};
     float ay_max{std::numeric_limits<float>::infinity()};
     float az_max{std::numeric_limits<float>::infinity()};
+    float vx_feedback_tolerance{0.4F};
+    float vy_feedback_tolerance{0.4F};
+    float wz_feedback_tolerance{0.5F};
 };
 
 /**

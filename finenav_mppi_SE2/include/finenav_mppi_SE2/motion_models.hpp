@@ -31,6 +31,7 @@
 #define NAV2_MPPI_CONTROLLER__MOTION_MODELS_HPP_
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -58,13 +59,49 @@ class MotionModel {
         constraints_configured_ = true;
     }
 
+    /**
+     * @brief Check whether raw velocity feedback is non-finite or exceeds configured tolerances.
+     * @param vx Measured longitudinal velocity (m/s).
+     * @param vy Measured lateral velocity (m/s), checked only for holonomic models.
+     * @param wz Measured angular velocity (rad/s).
+     * @return True if the controller should issue an emergency zero-velocity stop.
+     */
     bool shouldStopForVelocityLimits(float vx, float vy, float wz) {
-        return !velocityIntervalsIntersect(vx, constraints_.vx_min, constraints_.vx_max,
-                                           constraints_.ax_min, constraints_.ax_max, model_dt_) ||
-               (isHolonomic() && !velocityIntervalsIntersect(vy, -constraints_.vy, constraints_.vy,
-                                                               constraints_.ay_min, constraints_.ay_max, model_dt_)) ||
-               !velocityIntervalsIntersect(wz, -constraints_.wz, constraints_.wz,
-                                           -constraints_.az_max, constraints_.az_max, model_dt_);
+        return exceedsVelocityTolerance(vx, constraints_.vx_min, constraints_.vx_max,
+                                        constraints_.vx_feedback_tolerance) ||
+               (isHolonomic() && exceedsVelocityTolerance(vy, -constraints_.vy, constraints_.vy,
+                                                          constraints_.vy_feedback_tolerance)) ||
+               exceedsVelocityTolerance(wz, -constraints_.wz, constraints_.wz,
+                                        constraints_.wz_feedback_tolerance);
+    }
+
+    /**
+     * @brief Clamp validated velocity feedback to legal speed limits for acceleration projection.
+     * @param vx Longitudinal velocity anchor to clamp in place (m/s).
+     * @param vy Lateral velocity anchor to clamp in place (m/s); zeroed for nonholonomic models.
+     * @param wz Angular velocity anchor to clamp in place (rad/s).
+     */
+    void clampFeedbackVelocity(float& vx, float& vy, float& wz) {
+        if (!constraints_configured_) {
+            if (!isHolonomic()) {
+                vy = 0.0F;
+            }
+            return;
+        }
+        vx = std::clamp(vx, constraints_.vx_min, constraints_.vx_max);
+        vy = isHolonomic() ? std::clamp(vy, -constraints_.vy, constraints_.vy) : 0.0F;
+        wz = std::clamp(wz, -constraints_.wz, constraints_.wz);
+    }
+
+    /**
+     * @brief Check whether a float value is finite without relying on -ffast-math semantics.
+     * @param value IEEE-754 single-precision value to inspect.
+     * @return True if value is neither NaN nor infinity.
+     */
+    static bool isFiniteFloat(float value) {
+        // Inspect the IEEE-754 exponent because -ffast-math assumes finite values.
+        const auto bits = std::bit_cast<std::uint32_t>(value);
+        return (bits & 0x7F800000U) != 0x7F800000U;
     }
 
     /**
@@ -158,14 +195,12 @@ class MotionModel {
     virtual void applyConstraints(models::ControlSequence& /*control_sequence*/) {}
 
   protected:
-    static bool velocityIntervalsIntersect(float previous, float velocity_min, float velocity_max,
-                                           float acceleration_min, float acceleration_max, float dt) {
-        const bool reverse = previous < -1e-6F;
-        const float acceleration_lower = reverse ? -acceleration_max : acceleration_min;
-        const float acceleration_upper = reverse ? -acceleration_min : acceleration_max;
-        const float reachable_lower = previous + acceleration_lower * dt;
-        const float reachable_upper = previous + acceleration_upper * dt;
-        return std::max(velocity_min, reachable_lower) <= std::min(velocity_max, reachable_upper);
+    bool exceedsVelocityTolerance(float value, float lower, float upper, float tolerance) const {
+        if (!isFiniteFloat(value)) {
+            return true;
+        }
+        const float tol = std::max(0.0F, tolerance);
+        return constraints_configured_ && (value < lower - tol || value > upper + tol);
     }
 
     models::ControlConstraints constraints_{};

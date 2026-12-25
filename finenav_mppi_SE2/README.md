@@ -68,6 +68,18 @@ public:
 | `vy_max` | double | 0.0 | 最大横向速度（m/s），非全向为 0 |
 | `wz_max` | double | 1.9 | 最大角速度（rad/s） |
 
+### 速度反馈容差
+
+| 参数 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `vx_feedback_tolerance` | double | 0.4 | 纵向反馈低于 `vx_min` 或高于 `vx_max` 时允许的偏差（m/s） |
+| `vy_feedback_tolerance` | double | 0.4 | 横向反馈绝对值超过 `vy_max` 时允许的偏差（m/s），仅适用于 `Omni` |
+| `wz_feedback_tolerance` | double | 0.5 | 角速度反馈绝对值超过 `wz_max` 时允许的偏差（rad/s） |
+
+容差必须为有限非负数，与 `model_dt` 和加速度限制无关。设为 `0.0` 时，该轴反馈一旦越界就会触发停车。任一适用轴的反馈为 NaN、无穷大或越界幅度大于容差时，规划器返回全零控制序列。
+
+越界幅度在容差内（含边界）时，规划器将反馈限制在速度范围内，再计算制动时间、预测轨迹和投影控制序列。容差不会放宽输出速度限制。例如，`vx_min` 为 `0.0` 时，默认容差允许将 `-0.15 m/s` 的反馈按静止处理，输出仍禁止倒车。
+
 ### 加速度约束
 
 | 参数 | 类型 | 默认 | 说明 |
@@ -221,6 +233,11 @@ finenav_mppi_SE2:
   vx_min: -0.35
   vy_max: 0.0
   wz_max: 1.9
+
+  # 速度反馈容差
+  vx_feedback_tolerance: 0.4
+  vy_feedback_tolerance: 0.4
+  wz_feedback_tolerance: 0.5
 
   # 加速度
   ax_min: -1.0

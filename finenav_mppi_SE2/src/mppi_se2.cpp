@@ -51,6 +51,14 @@ bool isPositiveFinite(double value) {
     return bits > 0 && bits < positive_infinity;
 }
 
+bool isNonNegativeFinite(double value) {
+    // Unsigned IEEE-754 encodings below +Inf are non-negative and finite. Accept -0 as well.
+    constexpr std::uint64_t positive_infinity = 0x7FF0000000000000ULL;
+    constexpr std::uint64_t negative_zero = 0x8000000000000000ULL;
+    const auto bits = std::bit_cast<std::uint64_t>(value);
+    return bits < positive_infinity || bits == negative_zero;
+}
+
 template <typename DataPacketT>
 nav_msgs::msg::Path toPath(const DataPacketT& data, const std::string& frame_id) {
     nav_msgs::msg::Path path;
@@ -93,6 +101,11 @@ void MPPISE2::configure(const ConfigType& params) {
     if (!isPositiveFinite(params.adaptive_horizon_linear_vel) ||
         !isPositiveFinite(params.adaptive_horizon_angular_vel)) {
         throw std::invalid_argument("Adaptive horizon speeds must be finite and greater than zero");
+    }
+    if (!isNonNegativeFinite(params.vx_feedback_tolerance) ||
+        !isNonNegativeFinite(params.vy_feedback_tolerance) ||
+        !isNonNegativeFinite(params.wz_feedback_tolerance)) {
+        throw std::invalid_argument("Velocity feedback tolerances must be finite and non-negative");
     }
     if (params.CostCritic.num_threads <= 0 || params.CostCritic.chunk_size <= 0) {
         throw std::invalid_argument("CostCritic.num_threads and CostCritic.chunk_size must be greater than zero");

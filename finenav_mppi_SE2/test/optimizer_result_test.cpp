@@ -10,6 +10,8 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <initializer_list>
+#include <limits>
 #include <memory>
 #include <string>
 #include <tuple>
@@ -529,7 +531,7 @@ TEST(OptimizerResultTest, VelocityLimitStopReturnsOnlyActiveZeroControls) {
     nav_msgs::msg::Path path;
     path.poses = {makePose(0.02)};
     geometry_msgs::msg::Twist speed;
-    speed.angular.z = params.wz_max + params.az_max * params.model_dt + 0.1;
+    speed.angular.z = params.wz_max + params.wz_feedback_tolerance + 0.1;
 
     const auto result = optimizer.evalControl(makePose(0.0), speed, path, world_view);
 
@@ -593,30 +595,79 @@ TEST(OptimizerResultTest, FeedbackWithinVelocityLimitKeepsNormalProjection) {
 }
 
 TEST(OptimizerResultTest, StopCheckUsesApplicableVelocityAxes) {
-    models::ControlConstraints constraints;
-    constraints.vx_min = -0.4F;
-    constraints.vx_max = 0.4F;
-    constraints.vy = 0.4F;
-    constraints.wz = 0.4F;
-    constraints.ax_min = -3.0F;
-    constraints.ax_max = 3.0F;
-    constraints.ay_min = -3.0F;
-    constraints.ay_max = 3.0F;
-    constraints.az_max = 3.0F;
-
+    const models::ControlConstraints constraints{0.5F, -0.25F, 0.5F, 1.0F};
     DiffDriveMotionModel diff_drive;
-    diff_drive.setConstraints(constraints, 0.05F);
-    EXPECT_FALSE(diff_drive.shouldStopForVelocityLimits(0.0F, 0.58F, 0.0F));
-    EXPECT_TRUE(diff_drive.shouldStopForVelocityLimits(0.58F, 0.0F, 0.0F));
-    EXPECT_TRUE(diff_drive.shouldStopForVelocityLimits(-0.58F, 0.0F, 0.0F));
-    EXPECT_TRUE(diff_drive.shouldStopForVelocityLimits(0.0F, 0.0F, 0.58F));
-    EXPECT_TRUE(diff_drive.shouldStopForVelocityLimits(0.0F, 0.0F, -0.58F));
-    EXPECT_FALSE(diff_drive.shouldStopForVelocityLimits(0.55F, 0.0F, 0.55F));
+    AckermannMotionModel ackermann;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    for (MotionModel* model : std::initializer_list<MotionModel*>{&diff_drive, &ackermann}) {
+        model->setConstraints(constraints, 0.05F);
+        EXPECT_FALSE(model->shouldStopForVelocityLimits(0.9F, 50.0F, 1.5F));
+        EXPECT_FALSE(model->shouldStopForVelocityLimits(-0.65F, nan, -1.5F));
+        EXPECT_TRUE(model->shouldStopForVelocityLimits(0.91F, 0.0F, 0.0F));
+        EXPECT_TRUE(model->shouldStopForVelocityLimits(-0.66F, 0.0F, 0.0F));
+        EXPECT_TRUE(model->shouldStopForVelocityLimits(0.0F, 0.0F, 1.51F));
+        EXPECT_TRUE(model->shouldStopForVelocityLimits(0.0F, 0.0F, -1.51F));
+
+        float vx = 0.7F;
+        float vy = nan;
+        float wz = -1.2F;
+        model->clampFeedbackVelocity(vx, vy, wz);
+        EXPECT_FLOAT_EQ(vx, 0.5F);
+        EXPECT_FLOAT_EQ(vy, 0.0F);
+        EXPECT_FLOAT_EQ(wz, -1.0F);
+    }
 
     OmniMotionModel omni;
     omni.setConstraints(constraints, 0.05F);
-    EXPECT_TRUE(omni.shouldStopForVelocityLimits(0.0F, 0.58F, 0.0F));
-    EXPECT_TRUE(omni.shouldStopForVelocityLimits(0.0F, -0.58F, 0.0F));
+    EXPECT_FALSE(omni.shouldStopForVelocityLimits(0.0F, 0.9F, 0.0F));
+    EXPECT_TRUE(omni.shouldStopForVelocityLimits(0.0F, 0.91F, 0.0F));
+    EXPECT_TRUE(omni.shouldStopForVelocityLimits(0.0F, -0.91F, 0.0F));
+}
+
+TEST(OptimizerResultTest, UnconfiguredModelsOnlyCheckFinitenessOnApplicableAxes) {
+    DiffDriveMotionModel diff_drive;
+    OmniMotionModel omni;
+    const float inf = std::numeric_limits<float>::infinity();
+    EXPECT_FALSE(diff_drive.shouldStopForVelocityLimits(50.0F, inf, -50.0F));
+    EXPECT_FALSE(omni.shouldStopForVelocityLimits(50.0F, -50.0F, 50.0F));
+    EXPECT_TRUE(omni.shouldStopForVelocityLimits(0.0F, inf, 0.0F));
+    EXPECT_TRUE(diff_drive.shouldStopForVelocityLimits(-inf, 0.0F, 0.0F));
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_TRUE(diff_drive.shouldStopForVelocityLimits(0.0F, 0.0F, nan));
+}
+
+TEST(OptimizerResultTest, FeedbackTolerancesAreIndependentOfAccelerationAndTimeStep) {
+    OmniMotionModel model;
+    for (const float acceleration : {0.0F, 100.0F}) {
+        models::ControlConstraints limits{0.5F, 0.0F, 0.5F, 1.0F, -acceleration, acceleration,
+                                          -acceleration, acceleration, acceleration};
+        limits.vx_feedback_tolerance = 0.125F;
+        limits.vy_feedback_tolerance = 0.25F;
+        limits.wz_feedback_tolerance = 0.375F;
+        for (const float dt : {0.01F, 0.5F}) {
+            model.setConstraints(limits, dt);
+            EXPECT_FALSE(model.shouldStopForVelocityLimits(-0.125F, -0.75F, 1.375F));
+            EXPECT_FALSE(model.shouldStopForVelocityLimits(0.625F, 0.75F, -1.375F));
+            EXPECT_TRUE(model.shouldStopForVelocityLimits(-0.126F, 0.0F, 0.0F));
+            EXPECT_TRUE(model.shouldStopForVelocityLimits(0.0F, -0.751F, 0.0F));
+            EXPECT_TRUE(model.shouldStopForVelocityLimits(0.0F, 0.0F, 1.376F));
+        }
+    }
+}
+
+TEST(OptimizerResultTest, ZeroFeedbackToleranceEnforcesExactVelocityLimits) {
+    models::ControlConstraints limits{0.5F, -0.25F, 0.5F, 1.0F};
+    limits.vx_feedback_tolerance = 0.0F;
+    limits.vy_feedback_tolerance = 0.0F;
+    limits.wz_feedback_tolerance = 0.0F;
+    OmniMotionModel model;
+    model.setConstraints(limits, 0.05F);
+    EXPECT_FALSE(model.shouldStopForVelocityLimits(0.5F, 0.5F, 1.0F));
+    EXPECT_FALSE(model.shouldStopForVelocityLimits(-0.25F, -0.5F, -1.0F));
+    EXPECT_TRUE(model.shouldStopForVelocityLimits(std::nextafter(-0.25F, -1.0F), 0.0F, 0.0F));
+    EXPECT_TRUE(model.shouldStopForVelocityLimits(std::nextafter(0.5F, 1.0F), 0.0F, 0.0F));
+    EXPECT_TRUE(model.shouldStopForVelocityLimits(0.0F, std::nextafter(0.5F, 1.0F), 0.0F));
+    EXPECT_TRUE(model.shouldStopForVelocityLimits(0.0F, 0.0F, std::nextafter(-1.0F, -2.0F)));
 }
 
 TEST(OptimizerResultTest, DisjointFeedbackVelocityReturnsZeroControlSequence) {
@@ -628,20 +679,18 @@ TEST(OptimizerResultTest, DisjointFeedbackVelocityReturnsZeroControlSequence) {
     nav_msgs::msg::Path path;
 
     for (const auto& [motion_model, vx, vy, wz] : {
-             std::tuple{"DiffDrive", 0.58, 0.0, 0.0},
-             std::tuple{"Omni", 0.0, 0.58, 0.0},
-             std::tuple{"DiffDrive", 0.0, 0.0, 0.58}}) {
+             std::tuple{"DiffDrive", 0.51, 0.0, 0.0},
+             std::tuple{"Omni", 0.0, -0.61, 0.0},
+             std::tuple{"DiffDrive", 0.0, 0.0, 0.71}}) {
         finenav_mppi_SE2::Params params;
         params.motion_model = motion_model;
         params.vx_min = -0.4;
         params.vx_max = 0.4;
         params.vy_max = 0.4;
         params.wz_max = 0.4;
-        params.ax_min = -3.0;
-        params.ax_max = 3.0;
-        params.ay_min = -3.0;
-        params.ay_max = 3.0;
-        params.az_max = 3.0;
+        params.vx_feedback_tolerance = 0.1;
+        params.vy_feedback_tolerance = 0.2;
+        params.wz_feedback_tolerance = 0.3;
         params.time_steps = 3;
         params.batch_size = 2;
         params.regenerate_noises = false;
@@ -663,6 +712,114 @@ TEST(OptimizerResultTest, DisjointFeedbackVelocityReturnsZeroControlSequence) {
             EXPECT_FLOAT_EQ(result.trajectory(i, 2), 0.0F);
         }
     }
+}
+
+TEST(OptimizerResultTest, NonFiniteFeedbackStopsBeforeScoringWithAdaptiveHorizon) {
+    auto params = makeHorizonParams();
+    params.motion_model = "Omni";
+    params.vy_max = 0.5;
+    int initialized = 0;
+    int scored = 0;
+    std::vector<std::unique_ptr<critics::CriticFunction>> critics;
+    critics.push_back(std::make_unique<TrackingCritic>(initialized, scored));
+    TestOptimizer optimizer;
+    optimizer.initialize("test", critics, params);
+    nav_msgs::msg::Path path;
+    path.poses = {makePose(0.02)};
+    TestWorldView world_view;
+    geometry_msgs::msg::Twist speed;
+    for (double* axis : {&speed.linear.x, &speed.linear.y, &speed.angular.z}) {
+        for (const double invalid : {std::numeric_limits<double>::quiet_NaN(),
+                                     std::numeric_limits<double>::infinity(),
+                                     -std::numeric_limits<double>::infinity()}) {
+            optimizer.seedWarmStart();
+            *axis = invalid;
+            const auto result = optimizer.evalControl(makePose(0.0), speed, path, world_view);
+            expectResultHorizon(result, params.min_time_steps);
+            EXPECT_TRUE(result.controls.isZero());
+            EXPECT_TRUE(result.trajectory.isZero());
+            EXPECT_EQ(scored, 0);
+        }
+        *axis = 0.0;
+    }
+}
+
+TEST(OptimizerResultTest, NegativeNoiseWithReverseDisabledAcceleratesFromRest) {
+    auto params = makeHorizonParams();
+    params.vx_min = 0.0;
+    params.model_dt = 0.05;
+    params.ax_max = 0.6;
+    params.vx_std = 0.001;
+    params.gamma = 0.0;
+    TestOptimizer optimizer;
+    std::vector<std::unique_ptr<critics::CriticFunction>> critics;
+    optimizer.initialize("test", critics, params);
+    optimizer.seedWarmStart();  // Request forward motion in every sample.
+    geometry_msgs::msg::Twist speed;
+    speed.linear.x = -0.15;
+    speed.linear.y = 50.0;  // DiffDrive ignores lateral feedback.
+    nav_msgs::msg::Path path;
+    path.poses = {makePose(0.02)};
+    TestWorldView world_view;
+
+    const auto result = optimizer.evalControl(makePose(0.0), speed, path, world_view);
+
+    expectResultHorizon(result, 2);
+    EXPECT_FLOAT_EQ(result.controls(0, 0), 0.03F);
+    EXPECT_FLOAT_EQ(result.controls(1, 0), 0.06F);
+    EXPECT_TRUE(result.controls.col(2).isZero());
+    EXPECT_TRUE(optimizer.candidateState().vx.col(0).isConstant(0.03F));
+    EXPECT_TRUE(optimizer.candidateState().vy.isZero());
+}
+
+TEST(OptimizerResultTest, ForwardOvershootUsesSpeedLimitForBrakingRolloutAndProjection) {
+    const auto params = makeHorizonParams();
+    TestOptimizer optimizer;
+    std::vector<std::unique_ptr<critics::CriticFunction>> critics;
+    optimizer.initialize("test", critics, params);
+    geometry_msgs::msg::Twist speed;
+    speed.linear.x = 0.75;
+    nav_msgs::msg::Path path;
+    path.poses = {makePose(0.02)};
+    TestWorldView world_view;
+
+    const auto result = optimizer.evalControl(makePose(0.0), speed, path, world_view);
+
+    // Braking from 0.5 m/s at 0.5 m/s² takes eight 0.125 s steps.
+    expectResultHorizon(result, 8);
+    EXPECT_GE(result.controls(0, 0), 0.4375F);
+    EXPECT_LE(result.controls(0, 0), 0.5F);
+    EXPECT_GE(optimizer.candidateState().vx.col(0).minCoeff(), 0.4375F);
+    EXPECT_LE(optimizer.candidateState().vx.col(0).maxCoeff(), 0.5F);
+}
+
+TEST(OptimizerResultTest, OmniClampsLateralAndAngularOvershootInRolloutAndProjection) {
+    auto params = makeHorizonParams();
+    params.motion_model = "Omni";
+    params.vy_max = 0.5;
+    params.wz_max = 1.0;
+    params.az_max = 1.0;
+    TestOptimizer optimizer;
+    std::vector<std::unique_ptr<critics::CriticFunction>> critics;
+    optimizer.initialize("test", critics, params);
+    geometry_msgs::msg::Twist speed;
+    speed.linear.y = -0.75;
+    speed.angular.z = 1.25;
+    TestWorldView world_view;
+
+    const nav_msgs::msg::Path path;
+    const auto result = optimizer.evalControl(makePose(0.0), speed, path, world_view);
+
+    expectResultHorizon(result, params.time_steps);
+    EXPECT_GE(result.controls(0, 2), -0.5F);
+    EXPECT_LE(result.controls(0, 2), -0.375F);
+    EXPECT_GE(result.controls(0, 1), 0.875F);
+    EXPECT_LE(result.controls(0, 1), 1.0F);
+    const auto& state = optimizer.candidateState();
+    EXPECT_GE(state.vy.col(0).minCoeff(), -0.5F);
+    EXPECT_LE(state.vy.col(0).maxCoeff(), -0.375F);
+    EXPECT_GE(state.wz.col(0).minCoeff(), 0.875F);
+    EXPECT_LE(state.wz.col(0).maxCoeff(), 1.0F);
 }
 
 TEST(OptimizerResultTest, AngularFeedbackAboveVelocityLimitKeepsAccelerationBound) {

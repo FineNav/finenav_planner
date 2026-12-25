@@ -392,6 +392,29 @@ TEST(MPPISE2PlanTest, RejectsInvalidAccelerationBounds) {
     EXPECT_THROW(planner.configure(params), std::invalid_argument);
 }
 
+TEST(MPPISE2PlanTest, RejectsInvalidFeedbackTolerances) {
+    MPPISE2 planner;
+    for (const auto tolerance : {&Params::vx_feedback_tolerance, &Params::vy_feedback_tolerance,
+                                 &Params::wz_feedback_tolerance}) {
+        auto params = makePlannerParams();
+        for (const double invalid : {-0.1, std::numeric_limits<double>::quiet_NaN(),
+                                     std::numeric_limits<double>::infinity(),
+                                     -std::numeric_limits<double>::infinity()}) {
+            params.*tolerance = invalid;
+            EXPECT_THROW(planner.configure(params), std::invalid_argument);
+        }
+    }
+}
+
+TEST(MPPISE2PlanTest, AcceptsZeroFeedbackTolerances) {
+    auto params = makePlannerParams();
+    params.vx_feedback_tolerance = 0.0;
+    params.vy_feedback_tolerance = -0.0;
+    params.wz_feedback_tolerance = 0.0;
+    MPPISE2 planner;
+    EXPECT_NO_THROW(planner.configure(params));
+}
+
 TEST(MPPISE2PlanTest, RejectsInvalidAdaptiveHorizonParameters) {
     MPPISE2 planner;
     for (const int invalid_steps : {0, -1}) {

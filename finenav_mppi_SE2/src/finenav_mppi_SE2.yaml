@@ -81,6 +81,26 @@ finenav_mppi_SE2:
     default_value: 1.9
     description: "Maximum angular velocity (rad/s)"
 
+  # ── Velocity feedback tolerances ──────────────────────────────────────────
+  vx_feedback_tolerance:
+    type: double
+    default_value: 0.4
+    description: "Allowed longitudinal feedback overshoot beyond either velocity limit (m/s)"
+    validation:
+      gt_eq<>: [0.0]
+  vy_feedback_tolerance:
+    type: double
+    default_value: 0.4
+    description: "Allowed lateral feedback overshoot for Omni (m/s)"
+    validation:
+      gt_eq<>: [0.0]
+  wz_feedback_tolerance:
+    type: double
+    default_value: 0.5
+    description: "Allowed angular feedback overshoot (rad/s)"
+    validation:
+      gt_eq<>: [0.0]
+
   # ── Acceleration constraints ───────────────────────────────────────────────
   ax_min:
     type: double
