@@ -55,6 +55,7 @@ struct OptimizerSettings {
     double adaptive_horizon_linear_vel{0.25};
     double adaptive_horizon_angular_vel{0.5};
     float threshold_to_consider{0.5F};
+    float command_anchor_tolerance{0.0F};
 };
 
 }  // namespace mppi::models

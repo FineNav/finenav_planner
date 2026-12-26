@@ -744,6 +744,77 @@ TEST(OptimizerResultTest, NonFiniteFeedbackStopsBeforeScoringWithAdaptiveHorizon
     }
 }
 
+class CommandAnchorTest : public ::testing::Test {
+  protected:
+    void initialize(double tolerance) {
+        auto params = makeHorizonParams();
+        params.command_anchor_tolerance = tolerance;
+        params.motion_model = "Omni";
+        params.vy_max = 0.5;
+        // Each axis can accelerate by 0.0625 per cycle.
+        params.ax_max = params.ay_max = params.az_max = 0.5;
+        params.vx_std = params.vy_std = params.wz_std = 0.001;
+        params.gamma = 0.0;
+        std::vector<std::unique_ptr<critics::CriticFunction>> critics;
+        optimizer.initialize("test", critics, params);
+    }
+
+    OptimizationResult cycle(double vx, double vy = 0.0, double wz = 0.0) {
+        // Keep every sample requesting more acceleration than the limits allow.
+        optimizer.seedWarmStart();
+        geometry_msgs::msg::Twist speed;
+        speed.linear.x = vx;
+        speed.linear.y = vy;
+        speed.angular.z = wz;
+        return optimizer.evalControl(makePose(0.0), speed, nav_msgs::msg::Path{}, world_view);
+    }
+
+    TestOptimizer optimizer;
+    TestWorldView world_view;
+};
+
+TEST_F(CommandAnchorTest, FeedbackDipAtToleranceKeepsAcceleratingFromEmittedCommand) {
+    initialize(0.125);
+    EXPECT_FLOAT_EQ(cycle(0.3125).controls(0, 0), 0.375F);
+    EXPECT_FLOAT_EQ(cycle(0.25).controls(0, 0), 0.4375F);
+    EXPECT_TRUE(optimizer.candidateState().vx.col(0).isConstant(0.4375F));
+    EXPECT_FLOAT_EQ(cycle(0.375).controls(0, 0), 0.5F);
+}
+
+TEST_F(CommandAnchorTest, StallFallsBackToFeedbackOnlyOnAffectedAxis) {
+    initialize(0.125);
+    cycle(0.3125, -0.3125, 0.3125);
+    const auto result = cycle(0.0, -0.25, 0.25);
+    EXPECT_FLOAT_EQ(result.controls(0, 0), 0.0625F);
+    EXPECT_FLOAT_EQ(result.controls(0, 2), -0.4375F);
+    EXPECT_FLOAT_EQ(result.controls(0, 1), 0.4375F);
+    const auto& state = optimizer.candidateState();
+    EXPECT_TRUE(state.vx.col(0).isConstant(0.0625F));
+    EXPECT_TRUE(state.vy.col(0).isConstant(-0.4375F));
+    EXPECT_TRUE(state.wz.col(0).isConstant(0.4375F));
+}
+
+TEST_F(CommandAnchorTest, ResetClearsLastCommand) {
+    initialize(0.125);
+    cycle(0.3125);
+    optimizer.reset();
+    EXPECT_FLOAT_EQ(cycle(0.25).controls(0, 0), 0.3125F);
+}
+
+TEST_F(CommandAnchorTest, VelocityLimitStopClearsLastCommand) {
+    initialize(1.0);
+    cycle(0.3125);
+    EXPECT_TRUE(cycle(1.0).controls.isZero());
+    EXPECT_FLOAT_EQ(cycle(0.25).controls(0, 0), 0.3125F);
+}
+
+TEST_F(CommandAnchorTest, ZeroTolerancePreservesFeedbackProjection) {
+    initialize(0.0);
+    EXPECT_FLOAT_EQ(cycle(0.3125).controls(0, 0), 0.375F);
+    EXPECT_FLOAT_EQ(cycle(0.25).controls(0, 0), 0.3125F);
+    EXPECT_TRUE(optimizer.candidateState().vx.col(0).isConstant(0.3125F));
+}
+
 TEST(OptimizerResultTest, NegativeNoiseWithReverseDisabledAcceleratesFromRest) {
     auto params = makeHorizonParams();
     params.vx_min = 0.0;

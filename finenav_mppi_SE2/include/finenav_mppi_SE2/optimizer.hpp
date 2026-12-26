@@ -118,6 +118,7 @@ class Optimizer {
         s.iteration_count = static_cast<unsigned int>(p.iteration_count);
         s.temperature = static_cast<float>(p.temperature);
         s.gamma = static_cast<float>(p.gamma);
+        s.command_anchor_tolerance = static_cast<float>(p.command_anchor_tolerance);
 
         s.constraints.vx_max = p.vx_max;
         s.constraints.vx_min = p.vx_min;
@@ -154,12 +155,13 @@ class Optimizer {
      */
     OptimizationResult evalControl(const geometry_msgs::msg::PoseStamped& robot_pose,
                                    const geometry_msgs::msg::Twist& robot_speed, const nav_msgs::msg::Path& plan,
-                                   const finenav_mppi_SE2::IWorldView& world_view) {
+                                   const finenav_mppi_SE2::IWorldView& world_view) try {
         const bool stop = motion_model_->shouldStopForVelocityLimits(
             robot_speed.linear.x, robot_speed.linear.y, robot_speed.angular.z);
         prepare(robot_pose, robot_speed, plan);
 
         if (stop) {
+            has_last_command_ = false;
             static rclcpp::Clock throttle_clock{RCL_STEADY_TIME};
             RCLCPP_WARN_THROTTLE(logger_, throttle_clock, 2000,
                                  "Stopping for non-finite or out-of-tolerance feedback "
@@ -174,7 +176,16 @@ class Optimizer {
         do {
             optimize(world_view);
         } while (fallback(critics_data_.fail_flag));
+
+        // Capture the emitted command before finalization shifts the warm start.
+        last_command_vx_ = control_sequence_.vx(0);
+        last_command_vy_ = control_sequence_.vy(0);
+        last_command_wz_ = control_sequence_.wz(0);
+        has_last_command_ = true;
         return finalizeControlSequence();
+    } catch (...) {
+        has_last_command_ = false;
+        throw;
     }
 
     /// Sampled trajectories from the current optimization cycle.
@@ -214,6 +225,7 @@ class Optimizer {
 
   protected:
     void resetOptimizationState(unsigned int steps) {
+        has_last_command_ = false;
         active_time_steps_ = steps;
         state_.reset(settings_.batch_size, active_time_steps_);
         control_sequence_.reset(settings_.time_steps);
@@ -379,14 +391,34 @@ class Optimizer {
         control_sequence_.wz.head(active_time_steps_) = active_controls.wz;
     }
 
+    void getProjectionAnchorVelocity(float& vx, float& vy, float& wz) const {
+        vx = state_.speed.linear.x;
+        vy = state_.speed.linear.y;
+        wz = state_.speed.angular.z;
+        motion_model_->clampFeedbackVelocity(vx, vy, wz);
+
+        const float tolerance = settings_.command_anchor_tolerance;
+        if (!has_last_command_ || tolerance <= 0.0F) {
+            return;
+        }
+        if (std::abs(last_command_vx_ - vx) <= tolerance) {
+            vx = last_command_vx_;
+        }
+        if (isHolonomic() && std::abs(last_command_vy_ - vy) <= tolerance) {
+            vy = last_command_vy_;
+        }
+        if (std::abs(last_command_wz_ - wz) <= tolerance) {
+            wz = last_command_wz_;
+        }
+        motion_model_->clampFeedbackVelocity(vx, vy, wz);
+    }
+
     void projectControlSequence(models::ControlSequence& controls) {
         // Apply vehicle-specific constraints before projecting velocity and acceleration limits.
         motion_model_->applyConstraints(controls);
 
-        float previous_vx = state_.speed.linear.x;
-        float previous_vy = state_.speed.linear.y;
-        float previous_wz = state_.speed.angular.z;
-        motion_model_->clampFeedbackVelocity(previous_vx, previous_vy, previous_wz);
+        float previous_vx, previous_vy, previous_wz;
+        getProjectionAnchorVelocity(previous_vx, previous_vy, previous_wz);
         const auto& limits = settings_.constraints;
         const float dt = settings_.model_dt;
         for (Eigen::Index t = 0; t < controls.vx.size(); ++t) {
@@ -425,10 +457,8 @@ class Optimizer {
    * @param state fill state
    */
     void updateInitialStateVelocities(models::State& state) const {
-        float vx = state.speed.linear.x;
-        float vy = state.speed.linear.y;
-        float wz = state.speed.angular.z;
-        motion_model_->clampFeedbackVelocity(vx, vy, wz);
+        float vx, vy, wz;
+        getProjectionAnchorVelocity(vx, vy, wz);
         state.vx.col(0).setConstant(vx);
         state.vy.col(0).setConstant(vy);
         state.wz.col(0).setConstant(wz);
@@ -437,7 +467,7 @@ class Optimizer {
     /**
    * @brief Project each sampled control onto the reachable velocity interval.
    *
-   * The clamped feedback velocity is the projection anchor before the horizon. It is
+   * The projection anchor precedes the horizon. It is
    * not stored as an additional rollout knot: state.v(:, t) is the velocity
    * driven by the sampled control at the same t.
    * @param state fill state
@@ -619,6 +649,10 @@ class Optimizer {
     unsigned int active_time_steps_{0};
     size_t fallback_retry_count_{0};
     bool regenerate_noises_{true};
+    bool has_last_command_{false};
+    float last_command_vx_{0.0F};
+    float last_command_vy_{0.0F};
+    float last_command_wz_{0.0F};
 
     models::State state_;
     models::ControlSequence control_sequence_;

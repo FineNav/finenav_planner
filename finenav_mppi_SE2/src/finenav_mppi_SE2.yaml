@@ -100,6 +100,12 @@ finenav_mppi_SE2:
     description: "Allowed angular feedback overshoot (rad/s)"
     validation:
       gt_eq<>: [0.0]
+  command_anchor_tolerance:
+    type: double
+    default_value: 0.0
+    description: "Use the last command for acceleration projection within this per-axis feedback difference (m/s or rad/s). Zero disables anchoring."
+    validation:
+      gt_eq<>: [0.0]
 
   # ── Acceleration constraints ───────────────────────────────────────────────
   ax_min:
