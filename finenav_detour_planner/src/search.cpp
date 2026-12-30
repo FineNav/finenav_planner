@@ -8,6 +8,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <queue>
 #include <unordered_map>
@@ -72,10 +73,24 @@ struct Node {
 using Nodes = std::unordered_map<State, Node, Hash>;
 
 struct Entry {
+    double f;
     double cost;
     State state;
-    bool operator<(const Entry& other) const { return cost > other.cost; }
+    bool operator<(const Entry& other) const { return f > other.f; }
 };
+
+struct CellBox {
+    int min_x, max_x, min_y, max_y;
+};
+
+double octileToBox(Cell c, const CellBox& b) noexcept
+{
+    const int dx = c.x < b.min_x ? b.min_x - c.x : (c.x > b.max_x ? c.x - b.max_x : 0);
+    const int dy = c.y < b.min_y ? b.min_y - c.y : (c.y > b.max_y ? c.y - b.max_y : 0);
+    const int lo = std::min(dx, dy);
+    const int hi = std::max(dx, dy);
+    return static_cast<double>(hi) + (std::numbers::sqrt2 - 1.0) * static_cast<double>(lo);
+}
 
 Output stitch(const DetourPlanner::Context& ctx, const Grid& grid, const Nodes& nodes,
               State start, State goal, std::size_t rejoin, bool check_pose)
@@ -140,24 +155,48 @@ Output connect(const DetourPlanner::Context& ctx, const IWorldView& view, const 
 
     // Leave lateral room for detours even a few cells from the final waypoint.
     std::unordered_map<Cell, std::vector<std::size_t>, Hash> goals;
+    std::vector<CellBox> goal_boxes;
     const int scan_cells = static_cast<int>(std::ceil(params.scan_distance_m / grid.step));
     int radius = std::max(0, scan_cells);
+    constexpr std::size_t box_chunk = 32;
     for (std::size_t i = first_candidate; i < ref.size(); ++i) {
         const Cell c = grid.cell(ref[i]);
         goals[c].push_back(i);
         radius = std::max(radius, depth(c, origin));
+        if ((i - first_candidate) % box_chunk == 0) {
+            goal_boxes.push_back({c.x, c.x, c.y, c.y});
+        } else {
+            auto& b = goal_boxes.back();
+            b.min_x = std::min(b.min_x, c.x);
+            b.max_x = std::max(b.max_x, c.x);
+            b.min_y = std::min(b.min_y, c.y);
+            b.max_y = std::max(b.max_y, c.y);
+        }
     }
+    const auto heuristic = [&](Cell c) noexcept {
+        if (goal_boxes.empty()) return 0.0;
+        double best = std::numeric_limits<double>::infinity();
+        for (const auto& b : goal_boxes) {
+            const double d = octileToBox(c, b);
+            if (d < best) {
+                best = d;
+                if (best == 0.0) break;
+            }
+        }
+        return best;
+    };
 
     Nodes nodes;
     std::priority_queue<Entry> open;
     nodes.emplace(start, Node{0.0, start, escaping, escaping ? view.getCost({rx, ry, 0.0}) : 0.0});
-    open.push({0.0, start});
+    open.push({heuristic(origin), 0.0, start});
     const auto deadline = std::chrono::steady_clock::now() +
                           std::chrono::duration<double>(params.max_planning_time);
     std::size_t iterations = 0;
     while (!open.empty()) {
         if (iterations++ % 64 == 0 && std::chrono::steady_clock::now() >= deadline) break;
-        const auto [cost, current] = open.top();
+        const auto [f_val, cost, current] = open.top();
+        (void)f_val;
         open.pop();
         const Node node = nodes.at(current);
         if (cost > node.cost) continue;
@@ -209,7 +248,7 @@ Output connect(const DetourPlanner::Context& ctx, const IWorldView& view, const 
             const double total = cost + step_cost * (1.0 + params.obstacle_cost_weight * map_cost);
             if (it != nodes.end() && it->second.cost <= total) continue;
             nodes.insert_or_assign(next, Node{total, current, !walkable, map_cost, escape_steps});
-            open.push({total, next});
+            open.push({total + heuristic(c), total, next});
         }
     }
     RCLCPP_WARN_THROTTLE(logger, clock, 2000,
